@@ -33,7 +33,7 @@ import websockets
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PASTEPULSE_PORT", "47321"))
-VERSION = "1.1.0"
+VERSION = "2.1.0"
 MAX_STRESS_SEC = 180
 
 ALLOWED_ORIGIN_SUBSTRINGS = ("localhost", "127.0.0.1", "github.io")

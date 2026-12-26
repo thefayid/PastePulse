@@ -185,7 +185,7 @@ internal static class Program
 {
     private const string Host = "127.0.0.1";
     private const int Port = 47321;
-    private const string Version = "2.0.1";
+    private const string Version = "2.1.0";
     private static readonly string[] AllowedOrigins = ["localhost", "127.0.0.1", "github.io"];
 
     private static readonly JsonSerializerOptions JsonOpts = new()

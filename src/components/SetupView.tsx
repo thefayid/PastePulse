@@ -26,9 +26,11 @@ const ADMIN_CMD_LINUX = 'python3 agent/pastepulse_agent.py';
 
 export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const isLinux = sensorStatus.os
+  const autoIsLinux = sensorStatus.os
     ? /linux/i.test(sensorStatus.os)
     : typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+  const [manualOs, setManualOs] = useState<'windows' | 'linux' | null>(null);
+  const isLinux = manualOs ? manualOs === 'linux' : autoIsLinux;
   const primaryCmd = isLinux ? LINUX_SENSORS_CMD : PAWNIO_CMD;
   const pythonCmd = isLinux ? ADMIN_CMD_LINUX : ADMIN_CMD_WIN;
 
@@ -60,7 +62,7 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
         ? `Live via ${sensorStatus.cpuTempSource}`
         : isLinux
           ? 'Requires coretemp / k10temp in /sys/class/hwmon'
-          : 'Requires Administrator or LibreHardwareMonitor',
+          : 'Requires PawnIO driver & Administrator privileges',
     },
     {
       label: 'Per-Core Temps (Pump-Out Delta)',
@@ -105,13 +107,39 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onReconnect}
-          className="rounded-lg bg-[#1a73e8] px-4 py-2 text-xs font-medium text-white hover:bg-[#1557b0]"
-        >
-          Reconnect agent
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex overflow-hidden rounded-lg border border-[#dadce0] bg-white">
+            <button
+              type="button"
+              onClick={() => setManualOs('windows')}
+              className={`px-3 py-1.5 text-xs font-medium transition ${
+                !isLinux
+                  ? 'bg-[#e8f0fe] text-[#1967d2]'
+                  : 'bg-white text-[#5f6368] hover:bg-[#f8f9fa]'
+              }`}
+            >
+              Windows
+            </button>
+            <button
+              type="button"
+              onClick={() => setManualOs('linux')}
+              className={`border-l border-[#dadce0] px-3 py-1.5 text-xs font-medium transition ${
+                isLinux
+                  ? 'bg-[#e8f0fe] text-[#1967d2]'
+                  : 'bg-white text-[#5f6368] hover:bg-[#f8f9fa]'
+              }`}
+            >
+              Linux
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onReconnect}
+            className="rounded-lg bg-[#1a73e8] px-4 py-2 text-xs font-medium text-white hover:bg-[#1557b0]"
+          >
+            Reconnect agent
+          </button>
+        </div>
       </div>
 
       {/* Checklist */}
@@ -212,8 +240,18 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
             {pythonCmd}
           </pre>
           <p className="mt-2.5 text-xs leading-relaxed text-[#5f6368]">
-            Alternative for developers or Linux (<code className="font-mono text-[11px]">/sys/class/hwmon</code>).
-            Requires <code className="font-mono text-[11px]">pip install -r agent/requirements.txt</code>.
+            {isLinux ? (
+              <>
+                Run from source on Linux (<code className="font-mono text-[11px]">/sys/class/hwmon</code> + optional{' '}
+                <code className="font-mono text-[11px]">sudo</code> for Intel RAPL). Requires{' '}
+                <code className="font-mono text-[11px]">pip install -r agent/requirements.txt</code>.
+              </>
+            ) : (
+              <>
+                Alternative for developers running from source on Windows. Requires{' '}
+                <code className="font-mono text-[11px]">pip install -r agent/requirements.txt</code>.
+              </>
+            )}
           </p>
         </div>
       </div>

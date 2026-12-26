@@ -75,11 +75,13 @@ export function LiveScanner({
   onOpenSetup,
 }: LiveScannerProps) {
   const [copied, setCopied] = useState(false);
-  const isBrowserLinux = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
-  const isAgentLinux = handshake?.os ? /linux/i.test(handshake.os) : isBrowserLinux;
-  const runCmd = isBrowserLinux ? RUN_CMD_LINUX : RUN_CMD_WIN;
-  const downloadUrl = isBrowserLinux ? AGENT_LINUX_URL : AGENT_WIN_URL;
-  const downloadLabel = isBrowserLinux ? 'Download Linux Agent (x64)' : 'Download Windows Agent (.exe)';
+  const detectedBrowserLinux = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+  const [selectedOs, setSelectedOs] = useState<'windows' | 'linux'>(detectedBrowserLinux ? 'linux' : 'windows');
+  const isSelectedLinux = selectedOs === 'linux';
+  const isAgentLinux = handshake?.os ? /linux/i.test(handshake.os) : isSelectedLinux;
+  const runCmd = isSelectedLinux ? RUN_CMD_LINUX : RUN_CMD_WIN;
+  const downloadUrl = isSelectedLinux ? AGENT_LINUX_URL : AGENT_WIN_URL;
+  const downloadLabel = isSelectedLinux ? 'Download Linux Agent (x64)' : 'Download Windows Agent (.exe)';
 
   const handleCopy = async () => {
     try {
@@ -106,17 +108,44 @@ export function LiveScanner({
           <h1 className="mt-5 text-2xl font-semibold tracking-tight text-[#202124]">
             Connect Local Telemetry Agent
           </h1>
-          <p className="mt-2 text-sm leading-relaxed text-[#5f6368]">
-            {isBrowserLinux ? (
+
+          {/* Clean OS Selector so every visitor can see Windows & Linux */}
+          <div className="mt-4 inline-flex overflow-hidden rounded-lg border border-[#dadce0] bg-white">
+            <button
+              type="button"
+              onClick={() => setSelectedOs('windows')}
+              className={`px-4 py-1.5 text-xs font-medium transition ${
+                !isSelectedLinux
+                  ? 'bg-[#e8f0fe] text-[#1967d2]'
+                  : 'bg-white text-[#5f6368] hover:bg-[#f8f9fa] hover:text-[#202124]'
+              }`}
+            >
+              Windows
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedOs('linux')}
+              className={`border-l border-[#dadce0] px-4 py-1.5 text-xs font-medium transition ${
+                isSelectedLinux
+                  ? 'bg-[#e8f0fe] text-[#1967d2]'
+                  : 'bg-white text-[#5f6368] hover:bg-[#f8f9fa] hover:text-[#202124]'
+              }`}
+            >
+              Linux
+            </button>
+          </div>
+
+          <p className="mt-3 text-sm leading-relaxed text-[#5f6368]">
+            {isSelectedLinux ? (
               <>
-                Download and run the open-source companion agent on your Linux PC (
+                Download and run the open-source companion agent on Linux (
                 <code className="rounded bg-[#f1f3f4] px-1 py-0.5 font-mono text-xs text-[#202124]">
                   chmod +x PastePulseAgent-linux-x64 &amp;&amp; ./PastePulseAgent-linux-x64
                 </code>
                 ) to read real hardware sensors locally in your browser.
               </>
             ) : (
-              'Download and run the open-source companion agent on your PC (as Administrator for full CPU °C) to read real hardware sensors locally in your browser.'
+              'Download and run the open-source companion agent on your Windows PC (as Administrator for full CPU °C) to read real hardware sensors locally in your browser.'
             )}
           </p>
 
