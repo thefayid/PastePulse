@@ -4,6 +4,7 @@ import { useState } from 'react';
 interface SensorStatusSummary {
   connected: boolean;
   isAdmin: boolean;
+  os?: string | null;
   hasCpuTemp: boolean;
   hasCoreTemps: boolean;
   hasGpuTemp: boolean;
@@ -19,10 +20,17 @@ interface SetupViewProps {
 }
 
 const PAWNIO_CMD = 'winget install namazso.PawnIO';
-const ADMIN_CMD = 'python agent/pastepulse_agent.py';
+const LINUX_SENSORS_CMD = 'sudo apt install lm-sensors && sudo sensors-detect --auto';
+const ADMIN_CMD_WIN = 'python agent/pastepulse_agent.py';
+const ADMIN_CMD_LINUX = 'python3 agent/pastepulse_agent.py';
 
 export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const isLinux = sensorStatus.os
+    ? /linux/i.test(sensorStatus.os)
+    : typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+  const primaryCmd = isLinux ? LINUX_SENSORS_CMD : PAWNIO_CMD;
+  const pythonCmd = isLinux ? ADMIN_CMD_LINUX : ADMIN_CMD_WIN;
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -41,31 +49,47 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
       detail: sensorStatus.connected ? 'Live via psutil' : 'Agent offline',
     },
     {
-      label: 'NVIDIA GPU Temp, Power & Load',
+      label: 'NVIDIA / AMD GPU Temp, Power & Load',
       ok: sensorStatus.hasGpuTemp,
-      detail: sensorStatus.gpuSource ? `Live via ${sensorStatus.gpuSource}` : 'Unavailable / no NVIDIA GPU',
+      detail: sensorStatus.gpuSource ? `Live via ${sensorStatus.gpuSource}` : 'Unavailable / integrated GPU',
     },
     {
       label: 'CPU Package / Die Temp (°C)',
       ok: sensorStatus.hasCpuTemp,
       detail: sensorStatus.cpuTempSource
         ? `Live via ${sensorStatus.cpuTempSource}`
-        : 'Requires Administrator or LibreHardwareMonitor',
+        : isLinux
+          ? 'Requires coretemp / k10temp in /sys/class/hwmon'
+          : 'Requires Administrator or LibreHardwareMonitor',
     },
     {
       label: 'Per-Core Temps (Pump-Out Delta)',
       ok: sensorStatus.hasCoreTemps,
-      detail: sensorStatus.hasCoreTemps ? 'Live via LHM / hwmon' : 'Open LibreHardwareMonitor with WMI enabled',
+      detail: sensorStatus.hasCoreTemps
+        ? 'Live via LHM / hwmon'
+        : isLinux
+          ? 'Not exposed by CPU hwmon driver'
+          : 'Open LibreHardwareMonitor with WMI enabled',
     },
     {
       label: 'CPU Package Power (Watts)',
       ok: sensorStatus.hasCpuPower,
-      detail: sensorStatus.hasCpuPower ? 'Live via LHM' : 'Open LibreHardwareMonitor with WMI enabled',
+      detail: sensorStatus.hasCpuPower
+        ? isLinux
+          ? 'Live via Intel RAPL'
+          : 'Live via LHM'
+        : isLinux
+          ? 'Run agent with sudo for Intel RAPL energy_uj'
+          : 'Open LibreHardwareMonitor with WMI enabled',
     },
     {
       label: 'Fan / AIO Pump RPM',
       ok: sensorStatus.hasFanRpm,
-      detail: sensorStatus.hasFanRpm ? 'Live via EC / LHM' : 'Open LibreHardwareMonitor with WMI enabled',
+      detail: sensorStatus.hasFanRpm
+        ? 'Live via EC / LHM / hwmon'
+        : isLinux
+          ? 'No fan*_input exposed in /sys/class/hwmon'
+          : 'Open LibreHardwareMonitor with WMI enabled',
     },
   ];
 
@@ -103,7 +127,9 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
           >
             {sensorStatus.connected
               ? sensorStatus.isAdmin
-                ? 'Administrator mode'
+                ? isLinux
+                  ? 'Root (sudo) mode'
+                  : 'Administrator mode'
                 : 'Standard user mode'
               : 'Disconnected'}
           </span>
@@ -137,25 +163,34 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#202124]">
               <Terminal className="h-4 w-4 text-[#1a73e8]" />
-              Install PawnIO Driver (Required for CPU °C)
+              {isLinux ? 'Enable Linux Hardware Sensors (Optional)' : 'Install PawnIO Driver (Required for CPU °C)'}
             </div>
             <button
               type="button"
-              onClick={() => copyText('pawnio', PAWNIO_CMD)}
+              onClick={() => copyText('primary', primaryCmd)}
               className="inline-flex items-center gap-1 rounded-md border border-[#dadce0] bg-white px-2.5 py-1 text-xs font-medium text-[#3c4043] hover:bg-[#f1f3f4]"
             >
-              {copiedKey === 'pawnio' ? <Check className="h-3.5 w-3.5 text-[#137333]" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedKey === 'pawnio' ? 'Copied' : 'Copy'}
+              {copiedKey === 'primary' ? <Check className="h-3.5 w-3.5 text-[#137333]" /> : <Copy className="h-3.5 w-3.5" />}
+              {copiedKey === 'primary' ? 'Copied' : 'Copy'}
             </button>
           </div>
           <pre className="mt-3 overflow-x-auto rounded-lg border border-[#dadce0] bg-[#f8f9fa] p-3 font-mono text-[11px] text-[#202124]">
-            {PAWNIO_CMD}
+            {primaryCmd}
           </pre>
-          <p className="mt-2.5 text-xs leading-relaxed text-[#5f6368]">
-            Modern <strong className="text-[#202124]">LibreHardwareMonitorLib</strong> uses the Defender-safe PawnIO
-            driver to read CPU die temps, per-core deltas, clocks, and wattage. Run once in Administrator PowerShell,
-            then restart <code className="font-mono text-[11px]">PastePulseAgent.exe</code>.
-          </p>
+          {isLinux ? (
+            <p className="mt-2.5 text-xs leading-relaxed text-[#5f6368]">
+              Most Linux kernels expose <code className="font-mono text-[11px]">coretemp</code> /{' '}
+              <code className="font-mono text-[11px]">k10temp</code> in{' '}
+              <code className="font-mono text-[11px]">/sys/class/hwmon</code> automatically without root. Run with{' '}
+              <code className="font-mono text-[11px]">sudo</code> only if you also want Intel RAPL CPU package wattage.
+            </p>
+          ) : (
+            <p className="mt-2.5 text-xs leading-relaxed text-[#5f6368]">
+              Modern <strong className="text-[#202124]">LibreHardwareMonitorLib</strong> uses the Defender-safe PawnIO
+              driver to read CPU die temps, per-core deltas, clocks, and wattage. Run once in Administrator PowerShell,
+              then restart <code className="font-mono text-[11px]">PastePulseAgent.exe</code>.
+            </p>
+          )}
         </div>
 
         <div className="surface-card p-5">
@@ -166,7 +201,7 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
             </div>
             <button
               type="button"
-              onClick={() => copyText('admin', ADMIN_CMD)}
+              onClick={() => copyText('admin', pythonCmd)}
               className="inline-flex items-center gap-1 rounded-md border border-[#dadce0] bg-white px-2.5 py-1 text-xs font-medium text-[#3c4043] hover:bg-[#f1f3f4]"
             >
               {copiedKey === 'admin' ? <Check className="h-3.5 w-3.5 text-[#137333]" /> : <Copy className="h-3.5 w-3.5" />}
@@ -174,7 +209,7 @@ export function SetupView({ sensorStatus, onReconnect }: SetupViewProps) {
             </button>
           </div>
           <pre className="mt-3 overflow-x-auto rounded-lg border border-[#dadce0] bg-[#f8f9fa] p-3 font-mono text-[11px] text-[#202124]">
-            {ADMIN_CMD}
+            {pythonCmd}
           </pre>
           <p className="mt-2.5 text-xs leading-relaxed text-[#5f6368]">
             Alternative for developers or Linux (<code className="font-mono text-[11px]">/sys/class/hwmon</code>).

@@ -10,6 +10,7 @@ Everything you need — **live scanning, setup instructions, history, comparison
 
 ## Quick Start
 
+### Windows
 1. Open **[https://thefayid.github.io/PastePulse/](https://thefayid.github.io/PastePulse/)**.
 2. Click **Download Windows Agent (.exe)** and run it (accept the Administrator prompt).
 3. *(First time only, for full CPU °C / core deltas / wattage)* Run once in Administrator PowerShell:
@@ -17,6 +18,16 @@ Everything you need — **live scanning, setup instructions, history, comparison
    winget install namazso.PawnIO
    ```
 4. Click **Allow** when your browser asks for local network access, then click **Start 60s Scan**.
+
+### Linux
+1. Open **[https://thefayid.github.io/PastePulse/](https://thefayid.github.io/PastePulse/)**.
+2. Download **PastePulseAgent-linux-x64** and run it (`chmod +x PastePulseAgent-linux-x64 && ./PastePulseAgent-linux-x64`), or run from source:
+   ```bash
+   pip install -r agent/requirements.txt
+   python3 agent/pastepulse_agent.py
+   ```
+   *(Optional: run with `sudo` if you want Intel RAPL CPU package wattage; CPU/core temps via `/sys/class/hwmon` work without root.)*
+3. Click **Allow** when your browser asks for local network access, then click **Start 60s Scan**.
 
 ---
 
@@ -37,4 +48,4 @@ npm test         # Run unit tests
 npm run build    # Build production dist/
 ```
 
-The C#/.NET 8 companion agent (`agent-dotnet/`, bundling `LibreHardwareMonitorLib`) is built and released automatically on every `v*` tag push via GitHub Actions. An optional Python source agent is also available in `agent/`.
+The C#/.NET 8 Windows companion agent (`agent-dotnet/`, bundling `LibreHardwareMonitorLib`) and the Linux x64 binary (`agent/pastepulse_agent.py` via PyInstaller) are built and released automatically on every `v*` tag push via GitHub Actions.

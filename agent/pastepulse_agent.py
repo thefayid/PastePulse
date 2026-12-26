@@ -139,6 +139,26 @@ def get_cpu_name() -> str:
                 return str(procs[0].Name).strip()
         except Exception:
             pass
+    elif platform.system() == "Linux":
+        try:
+            fallback_name: Optional[str] = None
+            with open("/proc/cpuinfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if ":" not in line:
+                        continue
+                    key, val = line.split(":", 1)
+                    k = key.strip().lower()
+                    v = val.strip()
+                    if not v:
+                        continue
+                    if k in ("model name", "cpu model"):
+                        return v
+                    if k in ("hardware", "model") and not v.isdigit() and fallback_name is None:
+                        fallback_name = v
+            if fallback_name:
+                return fallback_name
+        except Exception:
+            pass
     return platform.processor() or "Unknown CPU"
 
 
@@ -271,49 +291,183 @@ def read_windows_acpi_temp() -> Optional[float]:
     return None
 
 
+def _read_sysfs_str(path: str) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return None
+
+
+def _read_sysfs_float(path: str) -> Optional[float]:
+    raw = _read_sysfs_str(path)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def read_linux_amd_gpu() -> dict[str, Any]:
+    """Read AMD GPU telemetry from Linux sysfs hwmon/drm (amdgpu driver)."""
+    if platform.system() != "Linux":
+        return {}
+    for hwdir in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        chip = (_read_sysfs_str(os.path.join(hwdir, "name")) or "").lower()
+        if chip != "amdgpu":
+            continue
+        gpu_core: Optional[float] = None
+        gpu_hotspot: Optional[float] = None
+        for tpath in sorted(glob.glob(os.path.join(hwdir, "temp*_input"))):
+            val = _read_sysfs_float(tpath)
+            if val is None:
+                continue
+            cval = val / 1000.0
+            if not (5.0 <= cval <= 135.0):
+                continue
+            lbl = (_read_sysfs_str(tpath.replace("_input", "_label")) or "").lower()
+            if "junction" in lbl or "hotspot" in lbl:
+                gpu_hotspot = round(cval, 1)
+            elif "edge" in lbl or gpu_core is None:
+                gpu_core = round(cval, 1)
+
+        # amdgpu power1_average or power1_input is in microwatts
+        power_uw = _read_sysfs_float(os.path.join(hwdir, "power1_average"))
+        if power_uw is None:
+            power_uw = _read_sysfs_float(os.path.join(hwdir, "power1_input"))
+        gpu_power_w = round(power_uw / 1_000_000.0, 1) if power_uw is not None and power_uw >= 0 else None
+
+        gpu_fan_pct: Optional[float] = None
+        pwm = _read_sysfs_float(os.path.join(hwdir, "pwm1"))
+        pwm_max = _read_sysfs_float(os.path.join(hwdir, "pwm1_max")) or 255.0
+        if pwm is not None and pwm_max > 0:
+            gpu_fan_pct = round(max(0.0, min(100.0, (pwm / pwm_max) * 100.0)), 1)
+
+        gpu_usage_pct: Optional[float] = None
+        dev_dir = os.path.realpath(os.path.join(hwdir, "device"))
+        busy = _read_sysfs_float(os.path.join(dev_dir, "gpu_busy_percent"))
+        if busy is not None:
+            gpu_usage_pct = round(busy, 1)
+
+        gpu_name = "AMD Radeon GPU"
+        uevent = _read_sysfs_str(os.path.join(dev_dir, "uevent"))
+        if uevent:
+            for line in uevent.splitlines():
+                if line.startswith("PCI_SLOT_NAME="):
+                    slot = line.split("=", 1)[1].strip()
+                    if shutil.which("lspci"):
+                        try:
+                            out = subprocess.check_output(
+                                ["lspci", "-s", slot], stderr=subprocess.DEVNULL, timeout=1.5, text=True
+                            ).strip()
+                            if ": " in out:
+                                gpu_name = out.split(": ", 1)[1].strip()
+                        except Exception:
+                            pass
+                    break
+
+        return {
+            "gpuName": gpu_name,
+            "gpuCoreTempC": gpu_core,
+            "gpuHotspotTempC": gpu_hotspot,
+            "gpuPowerW": gpu_power_w,
+            "gpuUsagePct": gpu_usage_pct,
+            "gpuFanPct": gpu_fan_pct,
+            "gpuSource": "amdgpu-hwmon",
+        }
+    return {}
+
+
+class LinuxRaplReader:
+    """Computes CPU package wattage from /sys/class/powercap/intel-rapl:0/energy_uj."""
+
+    def __init__(self) -> None:
+        self._last_uj: Optional[float] = None
+        self._last_ts: Optional[float] = None
+        self._path: Optional[str] = None
+        if platform.system() == "Linux":
+            for candidate in (
+                "/sys/class/powercap/intel-rapl:0/energy_uj",
+                "/sys/class/powercap/intel-rapl-mmio:0/energy_uj",
+            ):
+                if os.path.exists(candidate):
+                    self._path = candidate
+                    break
+
+    def read_watts(self) -> Optional[float]:
+        if not self._path:
+            return None
+        uj = _read_sysfs_float(self._path)
+        now = time.monotonic()
+        if uj is None:
+            return None
+        watts: Optional[float] = None
+        if self._last_uj is not None and self._last_ts is not None:
+            dt = now - self._last_ts
+            duj = uj - self._last_uj
+            if dt > 0.05 and duj >= 0:
+                watts = round((duj / 1_000_000.0) / dt, 1)
+        self._last_uj = uj
+        self._last_ts = now
+        return watts
+
+
+_RAPL_READER = LinuxRaplReader()
+
+
 def read_linux_hwmon() -> dict[str, Any]:
     if platform.system() != "Linux":
         return {}
     cpu_temp: Optional[float] = None
     fan_rpm: Optional[float] = None
     core_temps: dict[str, float] = {}
-    for hwdir in glob.glob("/sys/class/hwmon/hwmon*"):
-        try:
-            with open(os.path.join(hwdir, "name"), "r", encoding="utf-8") as f:
-                chip = f.read().strip().lower()
-        except Exception:
+    for hwdir in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        chip = (_read_sysfs_str(os.path.join(hwdir, "name")) or "").lower()
+        if not chip:
             continue
-        if any(k in chip for k in ("coretemp", "k10temp", "zenpower", "cpu")):
-            for tpath in glob.glob(os.path.join(hwdir, "temp*_input")):
-                try:
-                    with open(tpath, "r", encoding="utf-8") as f:
-                        cval = float(f.read().strip()) / 1000.0
-                    lbl_path = tpath.replace("_input", "_label")
-                    lbl = os.path.basename(tpath)
-                    if os.path.exists(lbl_path):
-                        with open(lbl_path, "r", encoding="utf-8") as f:
-                            lbl = f.read().strip()
-                    if 5.0 <= cval <= 125.0:
-                        if "package" in lbl.lower() or "tctl" in lbl.lower() or "tdie" in lbl.lower():
-                            cpu_temp = round(cval, 1)
-                        elif "core" in lbl.lower():
-                            core_temps[lbl] = round(cval, 1)
-                        elif cpu_temp is None:
-                            cpu_temp = round(cval, 1)
-                except Exception:
+        if any(k in chip for k in ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu")):
+            for tpath in sorted(glob.glob(os.path.join(hwdir, "temp*_input"))):
+                raw_val = _read_sysfs_float(tpath)
+                if raw_val is None:
                     continue
+                cval = raw_val / 1000.0
+                lbl = _read_sysfs_str(tpath.replace("_input", "_label")) or os.path.basename(tpath)
+                if 5.0 <= cval <= 125.0:
+                    ll = lbl.lower()
+                    if "package" in ll or "tctl" in ll or "tdie" in ll:
+                        cpu_temp = round(cval, 1)
+                    elif "core" in ll or "tccd" in ll:
+                        core_temps[lbl] = round(cval, 1)
+                    elif cpu_temp is None:
+                        cpu_temp = round(cval, 1)
         for fpath in glob.glob(os.path.join(hwdir, "fan*_input")):
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    rpm = float(f.read().strip())
-                if rpm > 0 and (fan_rpm is None or rpm > fan_rpm):
-                    fan_rpm = round(rpm)
-            except Exception:
-                continue
-    if cpu_temp is not None or fan_rpm is not None:
+            rpm = _read_sysfs_float(fpath)
+            if rpm is not None and rpm > 0 and (fan_rpm is None or rpm > fan_rpm):
+                fan_rpm = round(rpm)
+
+    if cpu_temp is None and core_temps:
+        cpu_temp = max(core_temps.values())
+
+    # Fallback to /sys/class/thermal/thermal_zone* if no hwmon CPU sensor matched
+    if cpu_temp is None:
+        for zdir in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+            ztype = (_read_sysfs_str(os.path.join(zdir, "type")) or "").lower()
+            if any(k in ztype for k in ("x86_pkg_temp", "cpu", "acpitz", "soc")):
+                raw_val = _read_sysfs_float(os.path.join(zdir, "temp"))
+                if raw_val is not None:
+                    cval = raw_val / 1000.0
+                    if 5.0 <= cval <= 125.0:
+                        cpu_temp = round(cval, 1)
+                        break
+
+    cpu_power_w = _RAPL_READER.read_watts()
+
+    if cpu_temp is not None or fan_rpm is not None or cpu_power_w is not None:
         return {
             "cpuTempC": cpu_temp,
             "coreTemps": core_temps,
+            "cpuPowerW": cpu_power_w,
             "fanRpm": fan_rpm,
             "cpuSource": "linux-hwmon",
         }
@@ -366,6 +520,8 @@ def collect_sample_fast(
 
     linux_hw = read_linux_hwmon() if not lhm else {}
     gpu = read_nvidia_gpu()
+    if not gpu and platform.system() == "Linux":
+        gpu = read_linux_amd_gpu()
 
     cpu_temp = lhm.get("cpuTempC") if lhm else linux_hw.get("cpuTempC")
     cpu_source = lhm.get("cpuSource") if lhm else linux_hw.get("cpuSource")
@@ -380,7 +536,7 @@ def collect_sample_fast(
             cpu_source = "windows-acpi"
 
     gpu_core = gpu.get("gpuCoreTempC") or lhm.get("gpuCoreTempC_lhm")
-    gpu_hotspot = lhm.get("gpuHotspotTempC")
+    gpu_hotspot = lhm.get("gpuHotspotTempC") or gpu.get("gpuHotspotTempC")
     core_vals = list(core_temps.values())
     core_delta = round(max(core_vals) - min(core_vals), 1) if len(core_vals) >= 2 else None
     gpu_hotspot_delta = (
@@ -391,7 +547,11 @@ def collect_sample_fast(
 
     notes = []
     if cpu_temp is None:
-        if not admin_flag and platform.system() == "Windows":
+        if platform.system() == "Linux":
+            notes.append(
+                "CPU die °C sensor not exposed in /sys/class/hwmon. Ensure coretemp/k10temp (lm-sensors) is loaded."
+            )
+        elif not admin_flag and platform.system() == "Windows":
             notes.append(
                 "CPU die °C requires Administrator rights or LibreHardwareMonitor running with WMI. GPU °C, wattage & processes are live."
             )
@@ -408,7 +568,7 @@ def collect_sample_fast(
         "cpuTempC": cpu_temp,
         "coreTemps": core_temps,
         "coreDeltaC": core_delta,
-        "cpuPowerW": lhm.get("cpuPowerW"),
+        "cpuPowerW": lhm.get("cpuPowerW") if lhm else linux_hw.get("cpuPowerW"),
         "fanRpm": lhm.get("fanRpm") or linux_hw.get("fanRpm"),
         "gpuCoreTempC": gpu_core,
         "gpuHotspotTempC": gpu_hotspot,
@@ -430,73 +590,14 @@ def collect_sample_fast(
 
 
 def collect_sample(admin_flag: bool, stress: StressController) -> dict[str, Any]:
-    cpu_usage = round(psutil.cpu_percent(interval=None), 1)
-    freq = psutil.cpu_freq()
-    cpu_clock_mhz = round(freq.current) if freq and freq.current else None
-    mem = psutil.virtual_memory()
-
-    lhm = read_lhm_wmi()
-    linux_hw = read_linux_hwmon() if not lhm else {}
-    gpu = read_nvidia_gpu()
-
-    cpu_temp = lhm.get("cpuTempC") if lhm else linux_hw.get("cpuTempC")
-    cpu_source = lhm.get("cpuSource") if lhm else linux_hw.get("cpuSource")
-    core_temps: dict[str, float] = (lhm.get("coreTemps") if lhm else linux_hw.get("coreTemps")) or {}
-
-    if cpu_temp is None and platform.system() == "Windows":
-        acpi = read_windows_acpi_temp()
-        if acpi is not None:
-            cpu_temp = acpi
-            cpu_source = "windows-acpi"
-
-    gpu_core = gpu.get("gpuCoreTempC") or lhm.get("gpuCoreTempC_lhm")
-    gpu_hotspot = lhm.get("gpuHotspotTempC")
-    core_vals = list(core_temps.values())
-    core_delta = round(max(core_vals) - min(core_vals), 1) if len(core_vals) >= 2 else None
-    gpu_hotspot_delta = (
-        round(gpu_hotspot - gpu_core, 1)
-        if gpu_hotspot is not None and gpu_core is not None and gpu_hotspot >= gpu_core
-        else None
+    return collect_sample_fast(
+        admin_flag=admin_flag,
+        stress=stress,
+        check_lhm=True,
+        check_acpi=True,
+        lhm_probe_state={"last_check": 0.0, "available": None},
+        acpi_probe_state={"last_check": 0.0, "available": None},
     )
-
-    notes = []
-    if cpu_temp is None:
-        if not admin_flag and platform.system() == "Windows":
-            notes.append(
-                "CPU die °C requires Administrator rights or LibreHardwareMonitor running with WMI. GPU °C, wattage & processes are live."
-            )
-        else:
-            notes.append(
-                "CPU die °C sensor not exposed by OS. Open LibreHardwareMonitor (WMI enabled) for per-core CPU temps, watts & fan RPM."
-            )
-
-    return {
-        "type": "telemetry",
-        "ts": time.time(),
-        "cpuUsagePct": cpu_usage,
-        "cpuClockMHz": cpu_clock_mhz,
-        "cpuTempC": cpu_temp,
-        "coreTemps": core_temps,
-        "coreDeltaC": core_delta,
-        "cpuPowerW": lhm.get("cpuPowerW"),
-        "fanRpm": lhm.get("fanRpm") or linux_hw.get("fanRpm"),
-        "gpuCoreTempC": gpu_core,
-        "gpuHotspotTempC": gpu_hotspot,
-        "gpuHotspotDeltaC": gpu_hotspot_delta,
-        "gpuPowerW": gpu.get("gpuPowerW"),
-        "gpuUsagePct": gpu.get("gpuUsagePct"),
-        "gpuClockMHz": gpu.get("gpuClockMHz"),
-        "gpuFanPct": gpu.get("gpuFanPct"),
-        "ramUsedPct": round(mem.percent, 1),
-        "topProcesses": get_top_processes(5),
-        "stress": stress.status(),
-        "sources": {
-            "cpuTemp": cpu_source,
-            "gpu": gpu.get("gpuSource") or (lhm.get("cpuSource") if lhm.get("gpuCoreTempC_lhm") else None),
-            "processes": "psutil",
-        },
-        "notes": notes,
-    }
 
 
 def origin_allowed(origin: Optional[str]) -> bool:
@@ -602,7 +703,14 @@ async def main() -> None:
     admin_flag = is_admin()
     cpu_name = get_cpu_name()
     gpu_info = read_nvidia_gpu()
-    gpu_name = gpu_info.get("gpuName") or "No NVIDIA GPU detected"
+    if not gpu_info and platform.system() == "Linux":
+        gpu_info = read_linux_amd_gpu()
+    gpu_name = gpu_info.get("gpuName") or "No dedicated NVIDIA/AMD GPU detected"
+
+    if platform.system() == "Linux":
+        admin_label = "Yes (root — hwmon + RAPL power)" if admin_flag else "No (hwmon CPU °C live; run with sudo for Intel RAPL wattage)"
+    else:
+        admin_label = "Yes" if admin_flag else "No (GPU & processes live; elevate for ACPI/LHM CPU °C)"
 
     print("=" * 60)
     print(f"  PastePulse Live Companion Agent v{VERSION}")
@@ -610,7 +718,7 @@ async def main() -> None:
     print(f"  Endpoint : ws://{HOST}:{PORT}")
     print(f"  CPU      : {cpu_name}")
     print(f"  GPU      : {gpu_name}")
-    print(f"  Admin    : {'Yes' if admin_flag else 'No (GPU & processes live; elevate for ACPI/LHM CPU °C)'}")
+    print(f"  Admin    : {admin_label}")
     print("  Stress   : Native multi-core CPU stress ready (max 180s)")
     print("  Privacy  : Localhost ONLY — zero external network calls.")
     print("  Press Ctrl+C to stop.")

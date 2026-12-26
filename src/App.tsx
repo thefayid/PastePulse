@@ -256,6 +256,7 @@ export function App() {
     const detectedCtx = {
       ...detectHardwareContext(handshake?.cpuName || '', handshake?.gpuName || ''),
       ambientTempC: ambientC,
+      os: handshake?.os,
     };
 
     const log = buildSensorLog(
@@ -379,6 +380,7 @@ export function App() {
             sensorStatus={{
               connected: connState === 'connected',
               isAdmin: Boolean(handshake?.isAdmin),
+              os: handshake?.os ?? null,
               hasCpuTemp: latest?.cpuTempC != null,
               hasCoreTemps: Boolean(latest && Object.keys(latest.coreTemps || {}).length >= 2),
               hasGpuTemp: latest?.gpuCoreTempC != null,

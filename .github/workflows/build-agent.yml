@@ -1,4 +1,4 @@
-name: Build PastePulse Agent (Windows EXE)
+name: Build PastePulse Agent (Windows & Linux)
 
 on:
   push:
@@ -31,9 +31,52 @@ jobs:
           name: PastePulseAgent-win-x64
           path: ./agent-dotnet/publish/PastePulseAgent.exe
 
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r agent/requirements.txt pyinstaller
+
+      - name: Build single-file PastePulseAgent-linux-x64
+        run: pyinstaller --onefile --name PastePulseAgent-linux-x64 agent/pastepulse_agent.py
+
+      - name: Upload Linux binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PastePulseAgent-linux-x64
+          path: ./dist/PastePulseAgent-linux-x64
+
+  release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: PastePulseAgent-win-x64
+          path: ./release-assets
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: PastePulseAgent-linux-x64
+          path: ./release-assets
+
       - name: Attach to GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ./agent-dotnet/publish/PastePulseAgent.exe
+          files: |
+            ./release-assets/PastePulseAgent.exe
+            ./release-assets/PastePulseAgent-linux-x64
           generate_release_notes: true

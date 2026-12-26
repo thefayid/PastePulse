@@ -21,10 +21,12 @@ Then open PastePulse (`http://localhost:5173/` or your GitHub Pages site) and cl
 | Sensor | Source | Admin Needed? |
 | :--- | :--- | :---: |
 | GPU Core °C, Watts, Load %, Clock | `nvidia-smi` (NVIDIA GPUs) | No |
+| AMD GPU Core & Hotspot °C, Watts, Load %, Fan % (Linux) | `amdgpu` (`/sys/class/hwmon` & `drm`) | No |
 | CPU Load %, Clock MHz, Top 5 Processes | `psutil` | No |
-| CPU Package °C, Per-Core Δ, Watts, Fan RPM, GPU Hotspot °C | LibreHardwareMonitor / OpenHardwareMonitor WMI | Run LHM |
+| CPU Package °C, Per-Core Δ, Watts, Fan RPM, GPU Hotspot °C (Windows) | LibreHardwareMonitor / OpenHardwareMonitor WMI | Run LHM |
 | Fallback CPU Zone °C (Windows) | `MSAcpi_ThermalZoneTemperature` | Yes (Admin) |
-| CPU °C & Fan RPM (Linux) | `/sys/class/hwmon` | No |
+| CPU °C, Per-Core Δ & Fan RPM (Linux) | `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) & `thermal_zone` | No |
+| CPU Package Power (Watts, Linux) | `/sys/class/powercap/intel-rapl` | Usually (`sudo`) |
 
 ## Notes for Production Releases
 To package a zero-install standalone `.exe` for end users:

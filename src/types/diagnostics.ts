@@ -37,6 +37,7 @@ export interface ContextQuiz {
   manualIdleTempC?: number | null;
   manualLoadTempC?: number | null;
   deviceLabel?: string;
+  os?: string;
 }
 
 export interface StressSample {

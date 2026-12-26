@@ -16,6 +16,11 @@ function clamp(v: number, min = 0, max = 100): number {
   return Math.max(min, Math.min(max, Math.round(v)));
 }
 
+function isLinuxContext(context: ContextQuiz): boolean {
+  if (context.os) return /linux/i.test(context.os);
+  return typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+}
+
 function buildActions(verdict: VerdictCategory, context: ContextQuiz): ActionItem[] {
   const actions: ActionItem[] = [];
 
@@ -47,9 +52,12 @@ function buildActions(verdict: VerdictCategory, context: ContextQuiz): ActionIte
   }
 
   if (verdict === 'background_load') {
+    const isLinux = isLinuxContext(context);
     actions.push({
-      title: 'Check Task Manager / Activity Monitor at idle',
-      detail: 'Sort by CPU usage while no apps are open. Common culprits: Windows Update, antivirus scans, cloud sync, RGB bloatware, browser tabs, or unauthorized mining processes.',
+      title: isLinux ? 'Check System Monitor / htop at idle' : 'Check Task Manager / Activity Monitor at idle',
+      detail: isLinux
+        ? 'Sort by CPU usage while no apps are open. Common culprits: system updates, file indexing, cloud sync, browser tabs, or background services.'
+        : 'Sort by CPU usage while no apps are open. Common culprits: Windows Update, antivirus scans, cloud sync, RGB bloatware, browser tabs, or unauthorized mining processes.',
       priority: 'high',
     });
     actions.push({
@@ -145,6 +153,7 @@ function finalizeVerdict(
   pasteAge?: ContextQuiz['pasteAge'],
   depthMetricsCount = 3,
   evidenceTags: string[] = [],
+  isLinux = false,
 ): { verdict: VerdictCategory; title: string; summary: string; healthScore: number } {
   const paste = causes.find((c) => c.id === 'paste')!.score;
   const dust = causes.find((c) => c.id === 'dust')!.score;
@@ -252,7 +261,9 @@ function finalizeVerdict(
       return {
         verdict: 'monitor',
         title: 'Thermal Spikes / Warm Readings — Partial Sensors',
-        summary: 'Limited sensors detected warm idle temperatures or rapid heat spikes. Install/open LibreHardwareMonitor for per-core deltas, wattage, and fan RPM before deciding on a repaste.',
+        summary: isLinux
+          ? 'Limited sensors detected warm idle temperatures or rapid heat spikes. Run the agent with sudo for Intel RAPL wattage or check lm-sensors (/sys/class/hwmon) before deciding on a repaste.'
+          : 'Limited sensors detected warm idle temperatures or rapid heat spikes. Install/open LibreHardwareMonitor for per-core deltas, wattage, and fan RPM before deciding on a repaste.',
         healthScore: clamp(82 - paste * 0.65, 52, 74),
       };
     }
@@ -508,7 +519,9 @@ export function diagnoseBrowserQuick(
         severity: 'critical',
         value: `${context.manualIdleTempC}°C`,
         threshold: `${baseline.expectedIdleTempC[0]}–${maxNormalIdle}°C typical`,
-        explanation: 'Very warm at idle even after room-temp adjustment. Verify Task Manager CPU usage is under 5%.',
+        explanation: isLinuxContext(context)
+          ? 'Very warm at idle even after room-temp adjustment. Verify htop / System Monitor CPU usage is under 5%.'
+          : 'Very warm at idle even after room-temp adjustment. Verify Task Manager CPU usage is under 5%.',
         provenance: 'User Context',
       });
     } else if (idleAdjusted >= maxNormalIdle + 6) {
@@ -604,7 +617,15 @@ export function diagnoseBrowserQuick(
   const causes: CauseLikelihood[] = [
     { id: 'paste', label: 'Dried / Pumped-Out Paste', score: clamp(pasteScore), color: '#f43f5e', note: 'Inferred from measured drop + reported context.' },
     { id: 'dust', label: 'Dust / Blocked Airflow', score: clamp(dustScore), color: '#f59e0b', note: 'Inferred from sustained slowdown + airflow context.' },
-    { id: 'background', label: 'Background Load / Apps', score: clamp(bgScore), color: '#818cf8', note: 'Verify Task Manager CPU usage is <5% at idle.' },
+    {
+      id: 'background',
+      label: 'Background Load / Apps',
+      score: clamp(bgScore),
+      color: '#818cf8',
+      note: isLinuxContext(context)
+        ? 'Verify htop / System Monitor CPU usage is <5% at idle.'
+        : 'Verify Task Manager CPU usage is <5% at idle.',
+    },
     { id: 'fan_pump', label: 'Fan / AIO Pump Issue', score: clamp(fanScore), color: '#fb7185', note: 'Elevated only if abnormal noise/stopped fan reported.' },
     { id: 'ambient_boost', label: 'Hot Room / Normal Boost', score: clamp(ambientBoostScore), color: '#22d3ee', note: `${cpuSpec.shortLabel} (${cpuSpec.tjMaxC}°C TjMax) & ${context.ambientTempC}°C ambient.` },
   ];
@@ -674,6 +695,9 @@ export function diagnoseSensorLog(
   if (!hasPowerEfficiency) missingSensors.push('CPU Package Power (W)');
   if (!hasFan) missingSensors.push('Fan / AIO Pump RPM');
 
+  const isLinux = isLinuxContext(context);
+  const isLiveScan = Boolean(log.sourceName?.startsWith('LiveScan_'));
+
   if (!hasCpuTemp) {
     const gpuTemps = log.samples.map((p) => p.gpuCoreTempC).filter((v): v is number => v !== undefined);
     const gpuPeak = gpuTemps.length > 0 ? Math.max(...gpuTemps) : undefined;
@@ -685,7 +709,9 @@ export function diagnoseSensorLog(
       severity: 'critical',
       value: 'Unavailable',
       threshold: 'Required for verdict',
-      explanation: `This log contains 0 CPU temperature readings. Missing: ${missingSensors.join(', ')}. To unlock real CPU °C, core deltas & fan RPM on Windows, run PastePulse Agent as Administrator or open LibreHardwareMonitor (WMI enabled).`,
+      explanation: isLinux
+        ? `This log contains 0 CPU temperature readings. Missing: ${missingSensors.join(', ')}. To unlock CPU °C, core deltas & wattage on Linux, ensure coretemp/k10temp (lm-sensors) is loaded in /sys/class/hwmon and run the agent with sudo for Intel RAPL power.`
+        : `This log contains 0 CPU temperature readings. Missing: ${missingSensors.join(', ')}. To unlock real CPU °C, core deltas & fan RPM on Windows, run PastePulse Agent as Administrator or open LibreHardwareMonitor (WMI enabled).`,
       provenance: 'Direct Sensor',
     });
 
@@ -737,18 +763,31 @@ export function diagnoseSensorLog(
         { id: 'fan_pump', label: 'Fan / AIO Pump Issue', score: 0, color: '#fb7185', note: 'Fan RPM sensor not exposed.' },
         { id: 'ambient_boost', label: 'Hot Room / Normal Boost', score: 0, color: '#22d3ee', note: 'Cannot evaluate without CPU °C vs TjMax.' },
       ],
-      actions: [
-        {
-          title: 'Enable CPU die °C, core deltas & fan RPM',
-          detail: 'On Windows, close the standard agent terminal and run "python agent/pastepulse_agent.py" in an Administrator terminal — or install/open LibreHardwareMonitor (Options → Remote Web/WMI enabled). PastePulse reads all CPU sensors automatically.',
-          priority: 'high',
-        },
-        {
-          title: 'Or upload a real HWInfo64 Sensors CSV log',
-          detail: 'If you already have HWInfo64, record a 2-minute Idle → Load → Cool-down CSV and drop it into the Log Analyzer tab for full core-delta, hotspot, and °C/W scoring.',
-          priority: 'medium',
-        },
-      ],
+      actions: isLinux
+        ? [
+            {
+              title: 'Enable CPU die °C, core deltas & RAPL wattage',
+              detail: 'On Linux, verify /sys/class/hwmon exposes coretemp/k10temp (sudo apt install lm-sensors && sudo sensors-detect --auto) and run "sudo python3 agent/pastepulse_agent.py" for Intel RAPL CPU power.',
+              priority: 'high',
+            },
+            {
+              title: 'Or inspect exposed sensors in terminal',
+              detail: 'Run "sensors" in a terminal to verify which hwmon/EC chips your kernel exposes.',
+              priority: 'medium',
+            },
+          ]
+        : [
+            {
+              title: 'Enable CPU die °C, core deltas & fan RPM',
+              detail: 'On Windows, close the standard agent terminal and run "python agent/pastepulse_agent.py" in an Administrator terminal — or install/open LibreHardwareMonitor (Options → Remote Web/WMI enabled). PastePulse reads all CPU sensors automatically.',
+              priority: 'high',
+            },
+            {
+              title: 'Or upload a real HWInfo64 Sensors CSV log',
+              detail: 'If you already have HWInfo64, record a 2-minute Idle → Load → Cool-down CSV and drop it into the Log Analyzer tab for full core-delta, hotspot, and °C/W scoring.',
+              priority: 'medium',
+            },
+          ],
       context,
       sensorLog: log,
     };
@@ -861,7 +900,9 @@ export function diagnoseSensorLog(
         severity: 'critical',
         value: `${s.maxTempC.toFixed(1)}°C`,
         threshold: `<${cpuSpec.tjMaxC - 5}°C target (${cpuSpec.tjMaxC}°C TjMax)`,
-        explanation: 'CPU reached within 3°C of its thermal throttle ceiling. Without power/core-delta readings, confirm cooling efficiency with LibreHardwareMonitor or service vents/paste.',
+        explanation: isLinux
+          ? 'CPU reached within 3°C of its thermal throttle ceiling. Without power/core-delta readings, confirm cooling efficiency with CPU wattage (sudo RAPL) or service vents/paste.'
+          : 'CPU reached within 3°C of its thermal throttle ceiling. Without power/core-delta readings, confirm cooling efficiency with LibreHardwareMonitor or service vents/paste.',
         provenance: 'Direct Sensor',
       });
     } else if (s.maxTempC >= baseline.warningLoadTempC) {
@@ -945,9 +986,11 @@ export function diagnoseSensorLog(
       id: 'core_delta_missing',
       title: 'Core-to-Core Temp Delta',
       severity: 'info',
-      value: 'Not in CSV',
+      value: isLiveScan ? 'Unavailable' : 'Not in CSV',
       threshold: 'Per-core temp columns',
-      explanation: 'No individual core temperature columns were mapped. Map per-core columns manually in Log Analyzer for pump-out detection.',
+      explanation: isLiveScan
+        ? 'Per-core temperature sensors were not exposed by the active hardware driver.'
+        : 'No individual core temperature columns were mapped. Map per-core columns manually in Log Analyzer for pump-out detection.',
       provenance: 'Direct Sensor',
     });
   }
@@ -1035,9 +1078,13 @@ export function diagnoseSensorLog(
       id: 'c_per_w_missing',
       title: 'Thermal Resistance (°C / Watt)',
       severity: 'info',
-      value: 'Not in CSV',
+      value: isLiveScan ? 'Unavailable' : 'Not in CSV',
       threshold: 'CPU Package Power [W]',
-      explanation: 'Map a CPU Package Power [W] column to calculate exact ambient-adjusted cooling efficiency.',
+      explanation: isLiveScan
+        ? isLinux
+          ? 'Run the agent with sudo so Intel RAPL (/sys/class/powercap/intel-rapl:0/energy_uj) can measure CPU Package Power [W].'
+          : 'Run the agent as Administrator with PawnIO / LibreHardwareMonitor to measure CPU Package Power [W].'
+        : 'Map a CPU Package Power [W] column to calculate exact ambient-adjusted cooling efficiency.',
       provenance: 'Calculated',
     });
   }
@@ -1186,6 +1233,7 @@ export function diagnoseSensorLog(
     context.pasteAge,
     depthMetricsCount,
     evidenceTags,
+    isLinux,
   );
 
   return {

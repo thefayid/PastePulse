@@ -50,8 +50,10 @@ interface LiveScannerProps {
   onOpenSetup: () => void;
 }
 
-const RUN_CMD = 'python agent/pastepulse_agent.py';
-const AGENT_DOWNLOAD_URL = 'https://github.com/thefayid/PastePulse/releases/latest/download/PastePulseAgent.exe';
+const RUN_CMD_WIN = 'python agent/pastepulse_agent.py';
+const RUN_CMD_LINUX = 'python3 agent/pastepulse_agent.py';
+const AGENT_WIN_URL = 'https://github.com/thefayid/PastePulse/releases/latest/download/PastePulseAgent.exe';
+const AGENT_LINUX_URL = 'https://github.com/thefayid/PastePulse/releases/latest/download/PastePulseAgent-linux-x64';
 const RELEASES_URL = 'https://github.com/thefayid/PastePulse/releases';
 
 export function LiveScanner({
@@ -73,10 +75,15 @@ export function LiveScanner({
   onOpenSetup,
 }: LiveScannerProps) {
   const [copied, setCopied] = useState(false);
+  const isBrowserLinux = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent);
+  const isAgentLinux = handshake?.os ? /linux/i.test(handshake.os) : isBrowserLinux;
+  const runCmd = isBrowserLinux ? RUN_CMD_LINUX : RUN_CMD_WIN;
+  const downloadUrl = isBrowserLinux ? AGENT_LINUX_URL : AGENT_WIN_URL;
+  const downloadLabel = isBrowserLinux ? 'Download Linux Agent (x64)' : 'Download Windows Agent (.exe)';
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(RUN_CMD);
+      await navigator.clipboard.writeText(runCmd);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -100,17 +107,26 @@ export function LiveScanner({
             Connect Local Telemetry Agent
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-[#5f6368]">
-            Download and run the open-source companion agent on your PC (as Administrator for full CPU °C) to read
-            real hardware sensors locally in your browser.
+            {isBrowserLinux ? (
+              <>
+                Download and run the open-source companion agent on your Linux PC (
+                <code className="rounded bg-[#f1f3f4] px-1 py-0.5 font-mono text-xs text-[#202124]">
+                  chmod +x PastePulseAgent-linux-x64 &amp;&amp; ./PastePulseAgent-linux-x64
+                </code>
+                ) to read real hardware sensors locally in your browser.
+              </>
+            ) : (
+              'Download and run the open-source companion agent on your PC (as Administrator for full CPU °C) to read real hardware sensors locally in your browser.'
+            )}
           </p>
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <a
-              href={AGENT_DOWNLOAD_URL}
+              href={downloadUrl}
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1a73e8] px-6 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#1557b0]"
             >
               <Download className="h-4 w-4" />
-              Download Windows Agent (.exe)
+              {downloadLabel}
             </a>
             <button
               type="button"
@@ -150,7 +166,7 @@ export function LiveScanner({
                 {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
-            <code className="block overflow-x-auto font-mono text-xs text-[#202124]">{RUN_CMD}</code>
+            <code className="block overflow-x-auto font-mono text-xs text-[#202124]">{runCmd}</code>
           </div>
 
           <div className="mt-4">
@@ -175,7 +191,11 @@ export function LiveScanner({
                 </h1>
                 <p className="mt-1 truncate text-sm text-[#5f6368]">
                   {handshake?.cpuName}
-                  {handshake?.gpuName && !handshake.gpuName.includes('No NVIDIA') ? ` · ${handshake.gpuName}` : ''}
+                  {handshake?.gpuName &&
+                  !handshake.gpuName.includes('No NVIDIA') &&
+                  !handshake.gpuName.includes('No dedicated')
+                    ? ` · ${handshake.gpuName}`
+                    : ''}
                 </p>
               </div>
 
@@ -305,7 +325,8 @@ export function LiveScanner({
                 </span>
                 {latest && latest.cpuTempC === null && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#fef7e0] px-2.5 py-0.5 font-medium text-[#b06000]">
-                    <AlertTriangle className="h-3.5 w-3.5" /> CPU °C requires PawnIO driver
+                    <AlertTriangle className="h-3.5 w-3.5" />{' '}
+                    {isAgentLinux ? 'CPU °C requires hwmon (coretemp/k10temp)' : 'CPU °C requires PawnIO driver'}
                   </span>
                 )}
               </div>
